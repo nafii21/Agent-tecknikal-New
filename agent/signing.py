@@ -11,23 +11,18 @@ def _b64url_nopad(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 def load_private_key() -> Ed25519PrivateKey:
-    """
-    Muat private key Ed25519 dari env EXN_PRIVATE_KEY (hex 128 char)
-    atau dari file .pem di path EXN_PRIVATE_KEY_PATH.
-    """
-    hex_key = os.environ.get("EXN_PRIVATE_KEY")
-    if hex_key:
-        return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(hex_key))
-
+    """Muat private key Ed25519 dari GitHub Secrets (Env Var) atau File .pem"""
+    pem_string = os.environ.get("EXN_PRIVATE_KEY_PEM")
+    if pem_string:
+        # Baca string PEM langsung dari environment variable
+        return serialization.load_pem_private_key(pem_string.encode(), password=None)
+        
     pem_path = os.environ.get("EXN_PRIVATE_KEY_PATH")
-    if not pem_path:
-        raise ValueError("Set EXN_PRIVATE_KEY (hex) atau EXN_PRIVATE_KEY_PATH (.pem)")
-
-    with open(pem_path, "rb") as f:
-        key = serialization.load_pem_private_key(f.read(), password=None)
-    if not isinstance(key, Ed25519PrivateKey):
-        raise ValueError("Private key harus Ed25519")
-    return key
+    if pem_path:
+        with open(pem_path, "rb") as f:
+            return serialization.load_pem_private_key(f.read(), password=None)
+            
+    raise ValueError("Set EXN_PRIVATE_KEY_PEM atau EXN_PRIVATE_KEY_PATH di environment")
 
 def build_signed_headers(
     method: str,
@@ -35,16 +30,9 @@ def build_signed_headers(
     body: bytes = b"",
     idempotency_key: str = "",
 ) -> dict:
-    """
-    Bangun header EXN-* untuk satu request.
-    - GET: idempotency_key = "" (string kosong).
-    - POST/PUT/DELETE: idempotency_key wajib unik (misal UUID).
-    """
     api_key = os.environ["EXN_API_KEY"]
-    timestamp = int(time.time() * 1000)  # milidetik
+    timestamp = int(time.time() * 1000)
 
-    # Body hash: SHA-256 dari body bytes, lalu base64url tanpa padding.
-    # Untuk GET tanpa body, hash dari empty string: 47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU
     body_hash = _b64url_nopad(hashlib.sha256(body).digest())
 
     payload = {
