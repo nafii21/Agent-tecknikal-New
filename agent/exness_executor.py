@@ -18,72 +18,66 @@ class ExnessNativeExecutor:
         headers = build_signed_headers(method, path, body, idem_key)
         headers["Content-Type"] = "application/json"
         url = f"{self.base_url}{path}"
-        resp = self.client.request(method, url, headers=headers, content=body if body else None)
-        return resp
+        return self.client.request(
+            method, url, headers=headers,
+            content=body if body else None,
+        )
 
     def resolve_symbol(self, raw_symbol: str) -> str:
         """
-        Cari nama simbol persis yang diterima akun (handle suffix seperti XAUUSDm).
+        Ambil daftar instrumen dari endpoint yang benar, lalu cocokkan.
+        Path di bawah ini perlu lo konfirmasi juga dari portal (kemungkinan
+        /v1/trading/accounts/{account_id}/instruments atau /v1/instruments).
         """
-        path = "/v1/instruments"
+        path = f"/v1/trading/accounts/{self.account_id}/instruments"
         resp = self._request("GET", path)
         resp.raise_for_status()
-        instruments = resp.json()
-        # Struktur response bisa list atau {"data": [...]}; sesuaikan
-        items = instruments if isinstance(instruments, list) else instruments.get("data", [])
+        data = resp.json()
+        items = data if isinstance(data, list) else data.get("data", [])
         raw_upper = raw_symbol.upper()
         for inst in items:
-            sym = (inst.get("symbol") or inst.get("name") or "").upper()
+            sym = (inst.get("symbol") or inst.get("instrument") or inst.get("name") or "").upper()
             if sym == raw_upper or sym.startswith(raw_upper):
-                return inst.get("symbol") or inst.get("name")
-        raise ValueError(f"Simbol {raw_symbol} tidak ditemukan di akun")
-
-    def get_rate_limits(self) -> dict:
-        path = f"/v1/configuration/accounts/{self.account_id}/limits"
-        resp = self._request("GET", path)
-        resp.raise_for_status()
-        return resp.json()
+                return inst.get("symbol") or inst.get("instrument") or inst.get("name")
+        raise ValueError(f"Simbol {raw_symbol} tidak ditemukan")
 
     def place_order(
         self,
         symbol: str,
-        side: str,
+        side: str,          # "BUY" atau "SELL"
         volume: float,
         sl: float,
         tp: float,
-        order_type: str = "MARKET",
+        order_type: str = "market",
         comment: str = "ai-agent",
     ) -> dict:
-        """
-        side: 'BUY' atau 'SELL'
-        volume: sudah dihitung oleh layer validasi (bukan mentah dari LLM)
-        """
-        if not symbol or not side or volume <= 0 or sl <= 0 or tp <= 0:
-            return {"success": False, "error": "Parameter order tidak lengkap/valid"}
+        if not symbol or side.upper() not in ("BUY", "SELL") or volume <= 0 or sl <= 0 or tp <= 0:
+            return {"success": False, "error": "Parameter order tidak valid"}
 
         resolved = self.resolve_symbol(symbol)
         idem_key = str(uuid.uuid4())
 
+        # ==== SESUAIKAN FIELD DI BAWAH SETELAH LO CEK SCHEMA "Create order" ====
         payload = {
-            "accountId": self.account_id,
-            "symbol": resolved,
-            "side": side.upper(),
-            "type": order_type.upper(),
-            "volume": float(volume),
-            "stopLoss": float(sl),
-            "takeProfit": float(tp),
+            "instrument": resolved,
+            "side": side.lower(),                 # dokumentasi pakai lowercase "buy"/"sell"
+            "type": order_type.lower(),           # "market"
+            "volume": str(volume),                # volume = decimal string
+            "stop_loss": str(sl),                 # ganti ke "stop_loss_price" kalau schema-nya beda
+            "take_profit": str(tp),               # ganti ke "take_profit_price" kalau schema-nya beda
             "comment": comment,
         }
+        # =====================================================================
+
         body = json.dumps(payload, separators=(",", ":")).encode()
-        path = "/v1/orders"
+        path = f"/v1/trading/accounts/{self.account_id}/orders"
 
         resp = self._request("POST", path, body, idem_key)
 
-        # Rate limit handling
         if resp.status_code == 429:
             retry_after = int(resp.headers.get("Retry-After", "2"))
             time.sleep(retry_after)
-            resp = self._request("POST", path, body, idem_key)  # idem_key sama!
+            resp = self._request("POST", path, body, idem_key)
 
         if resp.status_code not in (200, 201, 202):
             return {
