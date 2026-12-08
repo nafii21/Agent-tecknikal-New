@@ -93,25 +93,42 @@ class ExnessNativeExecutor:
         return {"success": True, "data": data, "idempotency_key": idem_key}
 
 # =====================================================================
-# 🔥 FUNGSI FLEKSIBEL (Biar nggak error "multiple values") 🔥
+# 🔥 FUNGSI FLEKSIBEL (Handle Volume Kosong & Side "ENTRY") 🔥
 # =====================================================================
 def place_market_order(*args, **kwargs):
-    # Nangkep parameter dari handler.py mau dikirim posisi atau nama
-    symbol = kwargs.get('symbol') or kwargs.get('pair') or (args[0] if len(args) > 0 else None)
+    # --- TAMBAHAN DEBUGGING (Biar lo bisa liat data aslinya di log GitHub) ---
+    print(f"[DEBUG EXNESS] Args diterima: {args}")
+    print(f"[DEBUG EXNESS] Kwargs diterima: {kwargs}")
+    
+    symbol = kwargs.get('symbol') or kwargs.get('pair') or kwargs.get('instrument') or (args[0] if len(args) > 0 else None)
     side = kwargs.get('side') or kwargs.get('direction') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
     
-    # Handle volume biar nggak dobel
-    volume = kwargs.get('volume') or kwargs.get('lot') or kwargs.get('lots') or (args[2] if len(args) > 2 else None)
+    volume = kwargs.get('volume') or kwargs.get('lot') or kwargs.get('lots')
+    if volume is None and len(args) > 2:
+        volume = args[2]
+        
     sl = kwargs.get('sl') or kwargs.get('stop_loss') or (args[3] if len(args) > 3 else None)
-    tp = kwargs.get('tp') or kwargs.get('take_profit') or (args[4] if len(args) > 4 else None)
+    tp = kwargs.get('tp') or kwargs.get('take_profit') or kwargs.get('tp1') or (args[4] if len(args) > 4 else None)
     
-    if not symbol or not side or not volume or not sl or not tp:
-         return {"success": False, "error": "Parameter tidak lengkap (symbol/side/volume/sl/tp)"}
+    # --- FALLBACK VOLUME ---
+    # Kalau LLM tidak ngasih lot/volume, kita set default 0.01 (micro lot)
+    if not volume:
+        volume = 0.01
+        print("[WARNING] Volume kosong atau 0, memakai default 0.01 lot")
+
+    # --- FALLBACK SIDE ---
+    # Kalau handler ngirim 'ENTRY', kita tebak arahnya (default BUY)
+    if str(side).upper() == 'ENTRY':
+        side = 'BUY'
+        print("[WARNING] Side 'ENTRY' terdeteksi, memakai default 'BUY'")
+
+    if not symbol or not side or not sl or not tp:
+         return {"success": False, "error": f"Parameter tidak lengkap (symbol={symbol}, side={side}, sl={sl}, tp={tp})"}
          
     executor = ExnessNativeExecutor()
     return executor.place_order(
-        symbol=symbol, 
-        side=side, 
+        symbol=str(symbol), 
+        side=str(side), 
         volume=float(volume), 
         sl=float(sl), 
         tp=float(tp)
