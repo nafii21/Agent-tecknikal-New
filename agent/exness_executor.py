@@ -93,37 +93,54 @@ class ExnessNativeExecutor:
         return {"success": True, "data": data, "idempotency_key": idem_key}
 
 # =====================================================================
-# 🔥 FUNGSI FLEKSIBEL (Handle Volume Kosong & Side "ENTRY") 🔥
+# 🔥 FUNGSI AUTO-FIX (Nambal data yang hilang dari handler.py) 🔥
 # =====================================================================
 def place_market_order(*args, **kwargs):
-    # --- TAMBAHAN DEBUGGING (Biar lo bisa liat data aslinya di log GitHub) ---
-    print(f"[DEBUG EXNESS] Args diterima: {args}")
-    print(f"[DEBUG EXNESS] Kwargs diterima: {kwargs}")
+    print(f"[DEBUG EXNESS] Args: {args}")
+    print(f"[DEBUG EXNESS] Kwargs: {kwargs}")
     
-    symbol = kwargs.get('symbol') or kwargs.get('pair') or kwargs.get('instrument') or (args[0] if len(args) > 0 else None)
-    side = kwargs.get('side') or kwargs.get('direction') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
+    symbol = kwargs.get('symbol') or kwargs.get('pair') or (args[0] if len(args) > 0 else None)
+    side = kwargs.get('side') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
     
-    volume = kwargs.get('volume') or kwargs.get('lot') or kwargs.get('lots')
+    volume = kwargs.get('volume') or kwargs.get('lot')
     if volume is None and len(args) > 2:
         volume = args[2]
         
-    sl = kwargs.get('sl') or kwargs.get('stop_loss') or (args[3] if len(args) > 3 else None)
-    tp = kwargs.get('tp') or kwargs.get('take_profit') or kwargs.get('tp1') or (args[4] if len(args) > 4 else None)
-    
-    # --- FALLBACK VOLUME ---
-    # Kalau LLM tidak ngasih lot/volume, kita set default 0.01 (micro lot)
+    sl = kwargs.get('sl') or kwargs.get('stop_loss')
+    tp = kwargs.get('tp') or kwargs.get('take_profit') or kwargs.get('tp1')
+
+    # --- LOGIKA PENYELAMAT DATA YANG KETUKER ---
+    # Kalau handler cuma ngirim 4 argumen (Pair, Side, Lot, TP) -> SL kosong
+    if len(args) == 4 and not sl and not tp:
+        tp = args[3]
+        print(f"[WARNING] Handler lupa ngirim SL. Anggap arg ke-4 sebagai TP: {tp}")
+        
+    # Kalau posisinya ketuker (SL ada isinya, TP kosong)
+    elif sl is not None and tp is None:
+        tp = sl
+        sl = None
+        print(f"[WARNING] SL dan TP ketuker. Memindahkan {tp} ke TP.")
+
+    # Kalau SL masih kosong, kita bikinin SL otomatis (jarak 20 pips = 0.0020)
+    if not sl and tp:
+        if str(side).upper() == 'BUY':
+            sl = float(tp) - 0.0020
+        else:
+            sl = float(tp) + 0.0020
+        print(f"[WARNING] SL dibuat otomatis di harga: {sl}")
+
+    # Default Volume kalau kosong
     if not volume:
         volume = 0.01
-        print("[WARNING] Volume kosong atau 0, memakai default 0.01 lot")
-
-    # --- FALLBACK SIDE ---
-    # Kalau handler ngirim 'ENTRY', kita tebak arahnya (default BUY)
-    if str(side).upper() == 'ENTRY':
+        
+    # Handle kalau side-nya "ENTRY"
+    if str(side).upper() in ['ENTRY', 'LONG']:
         side = 'BUY'
-        print("[WARNING] Side 'ENTRY' terdeteksi, memakai default 'BUY'")
+    elif str(side).upper() in ['SHORT']:
+        side = 'SELL'
 
     if not symbol or not side or not sl or not tp:
-         return {"success": False, "error": f"Parameter tidak lengkap (symbol={symbol}, side={side}, sl={sl}, tp={tp})"}
+         return {"success": False, "error": f"Masih gagal: (symbol={symbol}, side={side}, sl={sl}, tp={tp})"}
          
     executor = ExnessNativeExecutor()
     return executor.place_order(
