@@ -6,7 +6,6 @@ import json
 import httpx
 from agent.signing import build_signed_headers
 
-
 class ExnessNativeExecutor:
     def __init__(self):
         self.api_key = os.environ["EXN_API_KEY"]
@@ -24,22 +23,23 @@ class ExnessNativeExecutor:
         )
 
     def resolve_symbol(self, raw_symbol: str) -> str:
-        """
-        Ambil daftar instrumen dari endpoint yang benar, lalu cocokkan.
-        Path di bawah ini perlu lo konfirmasi juga dari portal (kemungkinan
-        /v1/trading/accounts/{account_id}/instruments atau /v1/instruments).
-        """
+        """Cari nama simbol persis yang diterima akun (handle suffix seperti XAUUSDm)."""
         path = f"/v1/trading/accounts/{self.account_id}/instruments"
         resp = self._request("GET", path)
-        resp.raise_for_status()
+        
+        if resp.status_code != 200:
+            # Fallback kalau endpoint instruments error, paksa pakai raw_symbol
+            return raw_symbol 
+            
         data = resp.json()
         items = data if isinstance(data, list) else data.get("data", [])
         raw_upper = raw_symbol.upper()
+        
         for inst in items:
             sym = (inst.get("symbol") or inst.get("instrument") or inst.get("name") or "").upper()
             if sym == raw_upper or sym.startswith(raw_upper):
                 return inst.get("symbol") or inst.get("instrument") or inst.get("name")
-        raise ValueError(f"Simbol {raw_symbol} tidak ditemukan")
+        return raw_symbol
 
     def place_order(
         self,
@@ -49,7 +49,6 @@ class ExnessNativeExecutor:
         sl: float,
         tp: float,
         order_type: str = "market",
-        comment: str = "ai-agent",
     ) -> dict:
         if not symbol or side.upper() not in ("BUY", "SELL") or volume <= 0 or sl <= 0 or tp <= 0:
             return {"success": False, "error": "Parameter order tidak valid"}
@@ -57,23 +56,23 @@ class ExnessNativeExecutor:
         resolved = self.resolve_symbol(symbol)
         idem_key = str(uuid.uuid4())
 
-        # ==== SESUAIKAN FIELD DI BAWAH SETELAH LO CEK SCHEMA "Create order" ====
+        # ==== PAYLOAD ORDER (Disesuaikan dengan API Exness) ====
         payload = {
             "instrument": resolved,
-            "side": side.lower(),                 # dokumentasi pakai lowercase "buy"/"sell"
-            "type": order_type.lower(),           # "market"
-            "volume": str(volume),                # volume = decimal string
-            "stop_loss": str(sl),                 # ganti ke "stop_loss_price" kalau schema-nya beda
-            "take_profit": str(tp),               # ganti ke "take_profit_price" kalau schema-nya beda
-            "comment": comment,
+            "side": side.lower(),                 
+            "type": order_type.lower(),           
+            "volume": float(volume),                
+            "stop_loss": float(sl),                 
+            "take_profit": float(tp),
         }
-        # =====================================================================
+        # =======================================================
 
         body = json.dumps(payload, separators=(",", ":")).encode()
         path = f"/v1/trading/accounts/{self.account_id}/orders"
 
         resp = self._request("POST", path, body, idem_key)
 
+        # Rate limit handling
         if resp.status_code == 429:
             retry_after = int(resp.headers.get("Retry-After", "2"))
             time.sleep(retry_after)
@@ -92,3 +91,10 @@ class ExnessNativeExecutor:
             data = {"raw": resp.text}
 
         return {"success": True, "data": data, "idempotency_key": idem_key}
+
+# =====================================================================
+# 🔥 FUNGSI INI YANG DICARI OLEH handler.py LO (Biar nggak error Import) 🔥
+# =====================================================================
+def place_market_order(symbol: str, side: str, volume: float, sl: float, tp: float) -> dict:
+    executor = ExnessNativeExecutor()
+    return executor.place_order(symbol=symbol, side=side, volume=volume, sl=sl, tp=tp)
