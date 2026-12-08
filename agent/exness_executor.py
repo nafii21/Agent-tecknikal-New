@@ -1,86 +1,60 @@
-import os, time, hmac, hashlib, json, httpx
+# agent/exness_executor.py (versi baru)
+import os, time, uuid, json, httpx
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-# Ambil kredensial dari Environment Variables (GitHub Secrets)
-EXNESS_API_KEY = os.getenv("EXNESS_API_KEY")
-EXNESS_API_SECRET = os.getenv("EXNESS_API_SECRET")
-EXNESS_ACCOUNT_ID = os.getenv("EXNESS_ACCOUNT_ID")
+class ExnessNativeExecutor:
+    def __init__(self):
+        self.api_key = os.environ["EXNESS_API_KEY"]
+        self.account_id = os.environ["EXNESS_ACCOUNT_ID"]
+        self.base_url = os.environ.get("EXNESS_BASE_URL", "https://ap-4decef67.exness.com")
+        self._private_key = self._load_private_key()
 
-# Host dari screenshot dashboard lu
-EXNESS_HOST = os.getenv("EXNESS_HOST", "api.exness.com") 
+    def _load_private_key(self) -> Ed25519PrivateKey:
+        # Load dari file .pem atau hex string, sesuai format yang lo dapat dari Exness
+        key_path = os.environ.get("EXNESS_PRIVATE_KEY_PATH")
+        with open(key_path, "rb") as f:
+            key = serialization.load_pem_private_key(f.read(), password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError("Private key harus Ed25519")
+        return key
 
-def _send_order_request(payload: dict):
-    """Fungsi bantuan buat nembak API Exness + Bikin HMAC Signature"""
-    if not all([EXNESS_API_KEY, EXNESS_API_SECRET, EXNESS_ACCOUNT_ID]):
-        return {"error": "Exness API credentials kosong di GitHub Secrets."}
+    def _sign_headers(self, method: str, path: str, body: bytes = b"", idem_key: str = "") -> dict:
+        # Implementasi signing sesuai dokumentasi Exness Developer Portal
+        # Return headers: EXN-API-KEY, EXN-IDEMPOTENCY-KEY, EXN-TIMESTAMP,
+        # EXN-SIGN-VERSION, EXN-DATA, EXN-SIGN
+        raise NotImplementedError("Isi dengan algoritma signing resmi Exness")
 
-    body_str = json.dumps(payload, separators=(',', ':'))
-    timestamp = str(int(time.time() * 1000))
-    
-    # Endpoint berdasarkan referensi backend Exness
-    path = "/api/v1/trade/create"
-    
-    # Signature HMAC (Format: timestamp + POST + path + body)
-    message = timestamp + "POST" + path + body_str
-    signature = hmac.new(
-        EXNESS_API_SECRET.encode('utf-8'),
-        message.encode('utf-8'),
-        hashlib.sha256
-    ).hexdigest()
+    def get_rate_limits(self) -> dict:
+        path = f"/v1/configuration/accounts/{self.account_id}/limits"
+        headers = self._sign_headers("GET", path)
+        resp = httpx.get(f"{self.base_url}{path}", headers=headers, timeout=15)
+        resp.raise_for_status()
+        return resp.json()
 
-    # Headers (Pastikan nama header ini sesuai dengan dokumentasi resmi di dashboard lu)
-    headers = {
-        "Content-Type": "application/json",
-        "EXNESS-API-KEY": EXNESS_API_KEY,
-        "EXNESS-API-TIMESTAMP": timestamp,
-        "EXNESS-API-SIGNATURE": signature
-    }
+    def place_order(self, symbol: str, side: str, volume: float,
+                    sl: float, tp: float, order_type: str = "MARKET") -> dict:
+        # Validasi: volume, sl, tp wajib ada
+        if not all([symbol, side, volume, sl, tp]):
+            return {"error": "Parameter order tidak lengkap"}
 
-    try:
-        url = f"https://{EXNESS_HOST}{path}"
-        resp = httpx.post(url, headers=headers, content=body_str, timeout=15)
-        
-        # Kalau response bukan 200/201, tangkap pesan errornya
-        if resp.status_code not in [200, 201]:
+        idem_key = str(uuid.uuid4())
+        payload = {
+            "symbol": symbol, "side": side.upper(), "type": order_type,
+            "volume": volume, "stopLoss": sl, "takeProfit": tp,
+            "accountId": self.account_id,
+        }
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        path = "/v1/orders"  # KONFIRMASI ke developer portal
+        headers = self._sign_headers("POST", path, body, idem_key)
+        headers["Content-Type"] = "application/json"
+
+        resp = httpx.post(f"{self.base_url}{path}", headers=headers, content=body, timeout=30)
+        if resp.status_code == 429:
+            retry_after = int(resp.headers.get("Retry-After", "2"))
+            time.sleep(retry_after)
+            resp = httpx.post(f"{self.base_url}{path}", headers=headers, content=body, timeout=30)
+
+        if resp.status_code not in (200, 201):
             return {"error": f"HTTP {resp.status_code}: {resp.text[:300]}"}
-            
         return {"success": True, "data": resp.json()}
-        
-    except Exception as e:
-        return {"error": f"Request Error: {str(e)}"}
-
-
-def place_limit_order(symbol: str, action: str, price: float, sl: float, tp: float, volume: float = 0.01):
-    """Fungsi buat nembak Limit Order ke Exness API"""
-    order_side = "buy" if "BUY" in action.upper() else "sell"
-    
-    payload = {
-        "accountId": EXNESS_ACCOUNT_ID,
-        "symbol": symbol.upper(),
-        "side": order_side,
-        "type": "LIMIT",
-        "price": float(price),
-        "stopLoss": float(sl),
-        "takeProfit": float(tp),
-        "volume": float(volume),
-        "timeInForce": "GTC" 
-    }
-    
-    return _send_order_request(payload)
-
-
-def place_market_order(symbol: str, action: str, sl: float, tp: float, volume: float = 0.01):
-    """Fungsi buat nembak Market Order (Langsung Eksekusi)"""
-    order_side = "buy" if "BUY" in action.upper() else "sell"
-    
-    payload = {
-        "accountId": EXNESS_ACCOUNT_ID,
-        "symbol": symbol.upper(),
-        "side": order_side,
-        "type": "MARKET",
-        # "price" dihapus karena market order tembak langsung
-        "stopLoss": float(sl),
-        "takeProfit": float(tp),
-        "volume": float(volume)
-    }
-    
-    return _send_order_request(payload)
