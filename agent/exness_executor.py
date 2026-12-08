@@ -1,60 +1,100 @@
-# agent/exness_executor.py (versi baru)
-import os, time, uuid, json, httpx
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+# agent/exness_executor.py
+import os
+import time
+import uuid
+import json
+import httpx
+from agent.signing import build_signed_headers
+
 
 class ExnessNativeExecutor:
     def __init__(self):
-        self.api_key = os.environ["EXNESS_API_KEY"]
-        self.account_id = os.environ["EXNESS_ACCOUNT_ID"]
-        self.base_url = os.environ.get("EXNESS_BASE_URL", "https://ap-4decef67.exness.com")
-        self._private_key = self._load_private_key()
+        self.api_key = os.environ["EXN_API_KEY"]
+        self.account_id = os.environ["EXN_ACCOUNT_ID"]
+        self.base_url = os.environ.get("EXN_BASE_URL", "https://ap-4decef67.exness.com")
+        self.client = httpx.Client(timeout=30.0)
 
-    def _load_private_key(self) -> Ed25519PrivateKey:
-        # Load dari file .pem atau hex string, sesuai format yang lo dapat dari Exness
-        key_path = os.environ.get("EXNESS_PRIVATE_KEY_PATH")
-        with open(key_path, "rb") as f:
-            key = serialization.load_pem_private_key(f.read(), password=None)
-        if not isinstance(key, Ed25519PrivateKey):
-            raise ValueError("Private key harus Ed25519")
-        return key
+    def _request(self, method: str, path: str, body: bytes = b"", idem_key: str = "") -> httpx.Response:
+        headers = build_signed_headers(method, path, body, idem_key)
+        headers["Content-Type"] = "application/json"
+        url = f"{self.base_url}{path}"
+        resp = self.client.request(method, url, headers=headers, content=body if body else None)
+        return resp
 
-    def _sign_headers(self, method: str, path: str, body: bytes = b"", idem_key: str = "") -> dict:
-        # Implementasi signing sesuai dokumentasi Exness Developer Portal
-        # Return headers: EXN-API-KEY, EXN-IDEMPOTENCY-KEY, EXN-TIMESTAMP,
-        # EXN-SIGN-VERSION, EXN-DATA, EXN-SIGN
-        raise NotImplementedError("Isi dengan algoritma signing resmi Exness")
+    def resolve_symbol(self, raw_symbol: str) -> str:
+        """
+        Cari nama simbol persis yang diterima akun (handle suffix seperti XAUUSDm).
+        """
+        path = "/v1/instruments"
+        resp = self._request("GET", path)
+        resp.raise_for_status()
+        instruments = resp.json()
+        # Struktur response bisa list atau {"data": [...]}; sesuaikan
+        items = instruments if isinstance(instruments, list) else instruments.get("data", [])
+        raw_upper = raw_symbol.upper()
+        for inst in items:
+            sym = (inst.get("symbol") or inst.get("name") or "").upper()
+            if sym == raw_upper or sym.startswith(raw_upper):
+                return inst.get("symbol") or inst.get("name")
+        raise ValueError(f"Simbol {raw_symbol} tidak ditemukan di akun")
 
     def get_rate_limits(self) -> dict:
         path = f"/v1/configuration/accounts/{self.account_id}/limits"
-        headers = self._sign_headers("GET", path)
-        resp = httpx.get(f"{self.base_url}{path}", headers=headers, timeout=15)
+        resp = self._request("GET", path)
         resp.raise_for_status()
         return resp.json()
 
-    def place_order(self, symbol: str, side: str, volume: float,
-                    sl: float, tp: float, order_type: str = "MARKET") -> dict:
-        # Validasi: volume, sl, tp wajib ada
-        if not all([symbol, side, volume, sl, tp]):
-            return {"error": "Parameter order tidak lengkap"}
+    def place_order(
+        self,
+        symbol: str,
+        side: str,
+        volume: float,
+        sl: float,
+        tp: float,
+        order_type: str = "MARKET",
+        comment: str = "ai-agent",
+    ) -> dict:
+        """
+        side: 'BUY' atau 'SELL'
+        volume: sudah dihitung oleh layer validasi (bukan mentah dari LLM)
+        """
+        if not symbol or not side or volume <= 0 or sl <= 0 or tp <= 0:
+            return {"success": False, "error": "Parameter order tidak lengkap/valid"}
 
+        resolved = self.resolve_symbol(symbol)
         idem_key = str(uuid.uuid4())
+
         payload = {
-            "symbol": symbol, "side": side.upper(), "type": order_type,
-            "volume": volume, "stopLoss": sl, "takeProfit": tp,
             "accountId": self.account_id,
+            "symbol": resolved,
+            "side": side.upper(),
+            "type": order_type.upper(),
+            "volume": float(volume),
+            "stopLoss": float(sl),
+            "takeProfit": float(tp),
+            "comment": comment,
         }
         body = json.dumps(payload, separators=(",", ":")).encode()
-        path = "/v1/orders"  # KONFIRMASI ke developer portal
-        headers = self._sign_headers("POST", path, body, idem_key)
-        headers["Content-Type"] = "application/json"
+        path = "/v1/orders"
 
-        resp = httpx.post(f"{self.base_url}{path}", headers=headers, content=body, timeout=30)
+        resp = self._request("POST", path, body, idem_key)
+
+        # Rate limit handling
         if resp.status_code == 429:
             retry_after = int(resp.headers.get("Retry-After", "2"))
             time.sleep(retry_after)
-            resp = httpx.post(f"{self.base_url}{path}", headers=headers, content=body, timeout=30)
+            resp = self._request("POST", path, body, idem_key)  # idem_key sama!
 
-        if resp.status_code not in (200, 201):
-            return {"error": f"HTTP {resp.status_code}: {resp.text[:300]}"}
-        return {"success": True, "data": resp.json()}
+        if resp.status_code not in (200, 201, 202):
+            return {
+                "success": False,
+                "error": f"HTTP {resp.status_code}: {resp.text[:500]}",
+                "idempotency_key": idem_key,
+            }
+
+        try:
+            data = resp.json()
+        except Exception:
+            data = {"raw": resp.text}
+
+        return {"success": True, "data": data, "idempotency_key": idem_key}
