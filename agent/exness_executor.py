@@ -93,8 +93,26 @@ class ExnessNativeExecutor:
         return {"success": True, "data": data, "idempotency_key": idem_key}
 
 # =====================================================================
-# 🔥 FUNGSI INI YANG DICARI OLEH handler.py LO (Biar nggak error Import) 🔥
+# 🔥 FUNGSI FLEKSIBEL (Biar nggak error "multiple values") 🔥
 # =====================================================================
-def place_market_order(symbol: str, side: str, volume: float, sl: float, tp: float) -> dict:
+def place_market_order(*args, **kwargs):
+    # Nangkep parameter dari handler.py mau dikirim posisi atau nama
+    symbol = kwargs.get('symbol') or kwargs.get('pair') or (args[0] if len(args) > 0 else None)
+    side = kwargs.get('side') or kwargs.get('direction') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
+    
+    # Handle volume biar nggak dobel
+    volume = kwargs.get('volume') or kwargs.get('lot') or kwargs.get('lots') or (args[2] if len(args) > 2 else None)
+    sl = kwargs.get('sl') or kwargs.get('stop_loss') or (args[3] if len(args) > 3 else None)
+    tp = kwargs.get('tp') or kwargs.get('take_profit') or (args[4] if len(args) > 4 else None)
+    
+    if not symbol or not side or not volume or not sl or not tp:
+         return {"success": False, "error": "Parameter tidak lengkap (symbol/side/volume/sl/tp)"}
+         
     executor = ExnessNativeExecutor()
-    return executor.place_order(symbol=symbol, side=side, volume=volume, sl=sl, tp=tp)
+    return executor.place_order(
+        symbol=symbol, 
+        side=side, 
+        volume=float(volume), 
+        sl=float(sl), 
+        tp=float(tp)
+    )
