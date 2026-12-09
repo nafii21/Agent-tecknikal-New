@@ -10,20 +10,19 @@ def _b64url_nopad(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 def load_private_key() -> Ed25519PrivateKey:
-    # Prioritaskan baca dari file jika path tersedia (berkat workflow baru)
-    pem_path = os.environ.get("EXN_PRIVATE_KEY_PATH")
-    if pem_path and os.path.exists(pem_path):
-        with open(pem_path, "rb") as f:
-            return serialization.load_pem_private_key(f.read(), password=None)
-            
-    # Fallback ke Env Var (kalau jalan di lokal)
-    pem_string = os.environ.get("EXN_PRIVATE_KEY_PEM")
-    if pem_string:
-        if "\\n" in pem_string:
-            pem_string = pem_string.replace("\\n", "\n")
-        return serialization.load_pem_private_key(pem_string.encode('utf-8'), password=None)
-            
-    raise ValueError("Private Key tidak ditemukan (Path/Env Var kosong).")
+    key_str = os.environ.get("EXN_PRIVATE_KEY_PEM", "").strip()
+    
+    # --- CEK JIKA FORMATNYA HEX (128 KARAKTER) ---
+    if len(key_str) == 128 and all(c in '0123456789abcdefABCDEF' for c in key_str):
+        return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key_str))
+
+    # --- CEK JIKA FORMATNYA PEM (File teks) ---
+    if "-----BEGIN" in key_str:
+        if "\\n" in key_str:
+            key_str = key_str.replace("\\n", "\n")
+        return serialization.load_pem_private_key(key_str.encode('utf-8'), password=None)
+        
+    raise ValueError("Format Private Key tidak dikenali (Bukan Hex 128-char, bukan PEM).")
 
 def build_signed_headers(method: str, path: str, body: bytes = b"", idempotency_key: str = "") -> dict:
     api_key = os.environ["EXN_API_KEY"]
