@@ -9,60 +9,26 @@ class ExnessNativeExecutor:
     def __init__(self):
         self.api_key = os.environ["EXN_API_KEY"]
         self.account_id = os.environ["EXN_ACCOUNT_ID"]
-        self.base_url = os.environ.get("EXN_BASE_URL", "https://api.exness.com")
+        # KUNCI UTAMA: Langsung gunakan host trading (ap-...), bukan api.exness.com
+        self.base_url = os.environ.get("EXN_BASE_URL", "https://ap-4decef67.exness.com")
         self.client = httpx.Client(timeout=30.0)
-        self._trading_base_url = None
 
-    def _request(self, method: str, path: str, body: bytes = b"", idem_key: str = "", use_trading_url: bool = False) -> httpx.Response:
+    def _request(self, method: str, path: str, body: bytes = b"", idem_key: str = "") -> httpx.Response:
         headers = build_signed_headers(method, path, body, idem_key)
         headers["Content-Type"] = "application/json"
         
-        base = self._trading_base_url if use_trading_url and self._trading_base_url else self.base_url
-        url = f"{base}{path}"
-        
+        url = f"{self.base_url}{path}"
         print(f"[DEBUG REQUEST] {method} {url}")
+        
         return self.client.request(method, url, headers=headers, content=body if body else None)
-
-    def get_trading_access_point(self) -> str:
-        # Path yang benar sesuai dokumentasi SDK
-        path = f"/v1/configuration/accounts/{self.account_id}/trading-access-point"
-        resp = self._request("GET", path, use_trading_url=False)
-        
-        print(f"[DEBUG ACCESS POINT] Status: {resp.status_code}")
-        print(f"[DEBUG ACCESS POINT] Body: {resp.text[:300]}")
-        
-        if resp.status_code != 200:
-            print("[WARN] Gagal ambil access point. Fallback ke base URL.")
-            return self.base_url
-            
-        try:
-            data = resp.json()
-        except Exception:
-            return self.base_url
-            
-        if not isinstance(data, dict):
-            return self.base_url
-            
-        inner_data = data.get("data", data)
-        if not isinstance(inner_data, dict):
-            return self.base_url
-            
-        access_point = inner_data.get("access_point")
-        if access_point:
-            print(f"[INFO] Trading Access Point: {access_point}")
-            return access_point
-            
-        print("[WARN] Key 'access_point' tidak ditemukan. Fallback ke base URL.")
-        return self.base_url
 
     def place_order(self, symbol: str, side: str, volume: float, sl: float, tp: float, order_type: str = "market") -> dict:
         if not symbol or side.upper() not in ("BUY", "SELL") or volume <= 0 or sl <= 0 or tp <= 0:
             return {"success": False, "error": "Parameter order tidak valid"}
 
-        if not self._trading_base_url:
-            self._trading_base_url = self.get_trading_access_point()
-
         idem_key = str(uuid.uuid4())
+        
+        # Sesuaikan format payload dengan dokumentasi Exness Trader API
         payload = {
             "instrument": symbol,
             "side": side.lower(),
@@ -73,10 +39,10 @@ class ExnessNativeExecutor:
         }
         body = json.dumps(payload, separators=(",", ":")).encode()
         
-        # Path order yang benar (mengikuti contoh dari dokumentasi resmi)
+        # Path order standar Exness Trader API
         path = f"/v1/trading/accounts/{self.account_id}/orders"
 
-        resp = self._request("POST", path, body, idem_key, use_trading_url=True)
+        resp = self._request("POST", path, body, idem_key)
         
         print(f"[DEBUG ORDER] Status: {resp.status_code}")
         print(f"[DEBUG ORDER] Body: {resp.text[:500]}")
@@ -92,7 +58,9 @@ class ExnessNativeExecutor:
             
         return {"success": True, "data": json_data}
 
-# ... (fungsi place_market_order tetap sama seperti sebelumnya)
+# =====================================================================
+# 🔥 FUNGSI PEMBUNGKUS (Agar handler.py tidak error import) 🔥
+# =====================================================================
 def place_market_order(*args, **kwargs):
     symbol = kwargs.get('symbol') or kwargs.get('pair') or kwargs.get('instrument') or (args[0] if len(args) > 0 else None)
     side = kwargs.get('side') or kwargs.get('direction') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
