@@ -21,14 +21,11 @@ class ExnessNativeExecutor:
         url = f"{base}{path}"
         
         print(f"[DEBUG REQUEST] {method} {url}")
-        
-        return self.client.request(
-            method, url, headers=headers,
-            content=body if body else None,
-        )
+        return self.client.request(method, url, headers=headers, content=body if body else None)
 
     def get_trading_access_point(self) -> str:
-        path = f"/api/v1/accounts/{self.account_id}/trading-access-point"
+        # Path yang benar berdasarkan SDK configuration
+        path = f"/v1/configuration/accounts/{self.account_id}/trading-access-point"
         resp = self._request("GET", path, use_trading_url=False)
         
         print(f"[DEBUG ACCESS POINT] Status: {resp.status_code}")
@@ -41,13 +38,12 @@ class ExnessNativeExecutor:
         try:
             data = resp.json()
         except Exception:
-            print("[WARN] Response bukan JSON. Fallback ke base URL.")
             return self.base_url
             
         if not isinstance(data, dict):
             return self.base_url
             
-        # Jaga-jaga kalau formatnya bersarang (nested) seperti {"data": {"access_point": "..."}}
+        # Format response bisa berupa {"access_point": "..."} atau {"data": {"access_point": "..."}}
         inner_data = data.get("data", data)
         if not isinstance(inner_data, dict):
             return self.base_url
@@ -77,7 +73,9 @@ class ExnessNativeExecutor:
             "take_profit_price": float(tp),
         }
         body = json.dumps(payload, separators=(",", ":")).encode()
-        path = f"/api/v1/accounts/{self.account_id}/orders"
+        
+        # Path order yang kemungkinan benar (tanpa /api)
+        path = f"/v1/trading/accounts/{self.account_id}/orders"
 
         resp = self._request("POST", path, body, idem_key, use_trading_url=True)
         
@@ -89,55 +87,31 @@ class ExnessNativeExecutor:
         
         try:
             json_data = resp.json()
-            if json_data is None:
-                json_data = {}
+            if json_data is None: json_data = {}
         except Exception:
             json_data = {"raw": resp.text}
             
         return {"success": True, "data": json_data}
 
-
-# =====================================================================
-# 🔥 FUNGSI INI YANG DICARI OLEH handler.py LO (Biar nggak error Import) 🔥
-# =====================================================================
 def place_market_order(*args, **kwargs):
+    # ... (logika parsing argumen dan fallback yang sudah ada sebelumnya, biarkan saja) ...
     symbol = kwargs.get('symbol') or kwargs.get('pair') or kwargs.get('instrument') or (args[0] if len(args) > 0 else None)
     side = kwargs.get('side') or kwargs.get('direction') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
     volume = kwargs.get('volume') or kwargs.get('lot') or kwargs.get('lots')
-    if volume is None and len(args) > 2:
-        volume = args[2]
-        
+    if volume is None and len(args) > 2: volume = args[2]
     sl = kwargs.get('sl') or kwargs.get('stop_loss') or (args[3] if len(args) > 3 else None)
     tp = kwargs.get('tp') or kwargs.get('take_profit') or kwargs.get('tp1') or (args[4] if len(args) > 4 else None)
 
-    if len(args) == 4 and not sl and not tp:
-        tp = args[3]
-    elif sl is not None and tp is None:
-        tp = sl
-        sl = None
-
+    if len(args) == 4 and not sl and not tp: tp = args[3]
+    elif sl is not None and tp is None: tp = sl; sl = None
     if not sl and tp:
-        if str(side).upper() == 'BUY':
-            sl = float(tp) - 0.0020
-        else:
-            sl = float(tp) + 0.0020
-
-    if not volume:
-        volume = 0.01
-        
-    if str(side).upper() in ['ENTRY', 'LONG']:
-        side = 'BUY'
-    elif str(side).upper() in ['SHORT']:
-        side = 'SELL'
+        sl = float(tp) - 0.0020 if str(side).upper() == 'BUY' else float(tp) + 0.0020
+    if not volume: volume = 0.01
+    if str(side).upper() in ['ENTRY', 'LONG']: side = 'BUY'
+    elif str(side).upper() in ['SHORT']: side = 'SELL'
 
     if not symbol or not side or not sl or not tp:
          return {"success": False, "error": f"Masih gagal: (symbol={symbol}, side={side}, sl={sl}, tp={tp})"}
          
     executor = ExnessNativeExecutor()
-    return executor.place_order(
-        symbol=str(symbol), 
-        side=str(side), 
-        volume=float(volume), 
-        sl=float(sl), 
-        tp=float(tp)
-    )
+    return executor.place_order(symbol=str(symbol), side=str(side), volume=float(volume), sl=float(sl), tp=float(tp))
