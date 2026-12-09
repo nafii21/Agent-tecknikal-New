@@ -9,49 +9,52 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 def _b64url_nopad(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
-def _perbaiki_format_pem(pem_string: str) -> bytes:
-    """Fungsi sakti untuk benerin format PEM yang rusak dari GitHub Secrets"""
-    if not pem_string:
-        return b""
+def _bersihkan_dan_bangun_pem(raw_key: str) -> bytes:
+    """Fungsi sakti untuk nambal format PEM yang rusak dari GitHub Secrets"""
+    raw_key = raw_key.strip().strip('"').strip("'")
     
-    # 1. Hapus spasi di ujung, buang tanda kutip nyasar
-    s = pem_string.strip().strip('"').strip("'")
+    # 1. Kalau formatnya masih berupa teks literal "\n", ubah jadi enter beneran
+    raw_key = raw_key.replace("\\n", "\n")
     
-    # 2. Ubah teks literal '\n' menjadi enter beneran
-    if "\\n" in s:
-        s = s.replace("\\n", "\n")
-        
-    # 3. Pastikan pakai format Linux (LF) bukan Windows (CRLF)
-    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    # 2. Ambil isi Base64-nya aja (buang header, footer, dan spasi nyasar)
+    lines = raw_key.splitlines()
+    b64_content = "".join([line.strip() for line in lines if "-----" not in line])
+    b64_content = "".join(b64_content.split()) # hapus semua spasi
     
-    # 4. Kalau header/footer hilang, tambal otomatis
-    if "-----BEGIN PRIVATE KEY-----" not in s:
-        s = "-----BEGIN PRIVATE KEY-----\n" + s
-    if "-----END PRIVATE KEY-----" not in s:
-        s = s + "\n-----END PRIVATE KEY-----"
+    try:
+        # 3. Decode dan Encode ulang biar formatnya dijamin valid
+        key_bytes = base64.b64decode(b64_content)
+        b64_formatted = base64.b64encode(key_bytes).decode()
         
-    # 5. Pastikan ada enter di akhir file
-    if not s.endswith("\n"):
-        s += "\n"
+        # 4. Susun ulang jadi format PEM yang rapi (64 karakter per baris)
+        pem_lines = ["-----BEGIN PRIVATE KEY-----"]
+        for i in range(0, len(b64_formatted), 64):
+            pem_lines.append(b64_formatted[i:i+64])
+        pem_lines.append("-----END PRIVATE KEY-----")
         
-    return s.encode('utf-8')
+        return "\n".join(pem_lines).encode('utf-8')
+    except Exception as e:
+        raise ValueError(f"Format Key tidak valid atau bukan Base64: {e}")
 
 def load_private_key() -> Ed25519PrivateKey:
+    # Cek dari GitHub Secrets (Env Var)
     pem_string = os.environ.get("EXN_PRIVATE_KEY_PEM")
-    if pem_string:
-        # Panggil fungsi perbaikan di sini
-        pem_bytes = _perbaiki_format_pem(pem_string)
-        try:
-            return serialization.load_pem_private_key(pem_bytes, password=None)
-        except Exception as e:
-            raise ValueError(f"Gagal membaca Private Key. Pastikan isinya benar. Error asli: {e}")
-        
-    pem_path = os.environ.get("EXN_PRIVATE_KEY_PATH")
-    if pem_path:
-        with open(pem_path, "rb") as f:
-            return serialization.load_pem_private_key(f.read(), password=None)
-            
-    raise ValueError("Set EXN_PRIVATE_KEY_PEM atau EXN_PRIVATE_KEY_PATH di environment")
+    
+    if not pem_string:
+        # Fallback kalau lo jalanin di lokal pakai file .pem
+        pem_path = os.environ.get("EXN_PRIVATE_KEY_PATH")
+        if pem_path and os.path.exists(pem_path):
+            with open(pem_path, "rb") as f:
+                return serialization.load_pem_private_key(f.read(), password=None)
+        raise ValueError("Set EXN_PRIVATE_KEY_PEM atau EXN_PRIVATE_KEY_PATH di environment")
+
+    # Bersihkan formatnya
+    clean_pem_bytes = _bersihkan_dan_bangun_pem(pem_string)
+    
+    try:
+        return serialization.load_pem_private_key(clean_pem_bytes, password=None)
+    except Exception as e:
+        raise ValueError(f"Gagal parse Private Key. Pastikan ini Ed25519. Error asli: {e}")
 
 def build_signed_headers(
     method: str,
