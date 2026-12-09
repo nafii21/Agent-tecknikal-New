@@ -10,13 +10,17 @@ def _b64url_nopad(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 def load_private_key() -> Ed25519PrivateKey:
+    # Ambil dari env var (yang udah diisi Hex 128 karakter)
     key_str = os.environ.get("EXN_PRIVATE_KEY_PEM", "").strip()
     
-    # --- CEK JIKA FORMATNYA HEX (128 KARAKTER) ---
+    # Cek jika formatnya Hex 128 karakter
     if len(key_str) == 128 and all(c in '0123456789abcdefABCDEF' for c in key_str):
-        return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key_str))
+        # Ambil 32 byte pertama (64 karakter pertama) dari Hex
+        raw_bytes = bytes.fromhex(key_str)
+        seed = raw_bytes[:32]
+        return Ed25519PrivateKey.from_private_bytes(seed)
 
-    # --- CEK JIKA FORMATNYA PEM (File teks) ---
+    # Fallback jika formatnya PEM
     if "-----BEGIN" in key_str:
         if "\\n" in key_str:
             key_str = key_str.replace("\\n", "\n")
