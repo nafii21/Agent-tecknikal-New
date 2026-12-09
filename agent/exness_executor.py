@@ -3,6 +3,7 @@ import time
 import uuid
 import json
 import httpx
+from urllib.parse import urlparse
 from agent.signing import build_signed_headers
 
 class ExnessNativeExecutor:
@@ -14,15 +15,14 @@ class ExnessNativeExecutor:
         raw_base = os.environ.get("EXN_BASE_URL", "https://ap-4decef67.exness.com")
         self.base_url = raw_base.rstrip('/')
         
-        self.client = httpx.Client(timeout=30.0)
+        # follow_redirects=False agar kita tahu kalau server melakukan redirect
+        self.client = httpx.Client(timeout=30.0, follow_redirects=False)
         self.clock_offset_ms = 0
 
     def _sync_clock(self):
         try:
             path = f"/v1/accounts/{self.account_id}/balance"
             headers = build_signed_headers("GET", path, b"", "", self.clock_offset_ms)
-            
-            # Paksa path request sama persis dengan path signing
             url = f"{self.base_url}{path}"
             resp = self.client.get(url, headers=headers)
             
@@ -45,10 +45,14 @@ class ExnessNativeExecutor:
 
         idem_key = str(uuid.uuid4())
         
-        # 1. Susun Path Sakti (Hanya satu variabel string untuk dipakai di mana-mana)
-        path = f"/v1/trading/accounts/{self.account_id}/orders"
+        # 1. Bangun URL lengkap terlebih dahulu
+        url = f"{self.base_url}/v1/trading/accounts/{self.account_id}/orders"
         
-        # 2. Susun Body
+        # 2. Ambil path persis dari URL yang akan dikirim
+        parsed_url = urlparse(url)
+        path_for_signing = parsed_url.path
+        
+        # 3. Siapkan Body
         payload = {
             "instrument": symbol,
             "side": side.lower(),
@@ -59,22 +63,24 @@ class ExnessNativeExecutor:
         }
         body_bytes = json.dumps(payload, separators=(",", ":")).encode('utf-8')
         
-        # 3. Buat Headers (Signing memakai variabel 'path' di atas)
-        headers = build_signed_headers("POST", path, body_bytes, idem_key, self.clock_offset_ms)
+        # 4. Tanda tangani path yang sudah diambil dari URL
+        headers = build_signed_headers("POST", path_for_signing, body_bytes, idem_key, self.clock_offset_ms)
         headers["Content-Type"] = "application/json"
         
-        # 4. Kirim Request (URL memakai variabel 'path' yang sama)
-        url = f"{self.base_url}{path}"
-        
-        print(f"[DEBUG SIGNED PATH] {path}")
+        print(f"[DEBUG SIGNED PATH] {path_for_signing}")
         print(f"[DEBUG TRANSMITTED URL] {url}")
         print(f"[DEBUG PAYLOAD] {body_bytes.decode('utf-8')}")
         
-        # Gunakan parameter 'url' utuh agar httpx tidak memodifikasi path
+        # 5. Kirim request
         resp = self.client.post(url, headers=headers, content=body_bytes)
         
         print(f"[DEBUG RESPONSE] Status: {resp.status_code}")
+        print(f"[DEBUG RESPONSE] Headers: {dict(resp.headers)}")
         print(f"[DEBUG RESPONSE] Body: {resp.text[:500]}")
+
+        # Jika ada redirect (3xx), berarti server mengarahkan kita ke host/path lain
+        if 300 <= resp.status_code < 400:
+            return {"success": False, "error": f"Redirect terdeteksi: {resp.status_code} ke {resp.headers.get('Location')}"}
 
         if resp.status_code not in (200, 201, 202):
             return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text[:500]}"}
@@ -82,7 +88,7 @@ class ExnessNativeExecutor:
         return {"success": True, "data": resp.json() if resp.text else {}}
 
 def place_market_order(*args, **kwargs):
-    # (Logika pembungkus argumen tetap sama seperti sebelumnya)
+    # Logika pembungkus argumen tetap sama
     symbol = kwargs.get('symbol') or kwargs.get('pair') or kwargs.get('instrument') or (args[0] if len(args) > 0 else None)
     side = kwargs.get('side') or kwargs.get('direction') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
     volume = kwargs.get('volume') or kwargs.get('lot') or kwargs.get('lots')
