@@ -7,7 +7,16 @@ client = OpenAI(
 )
 MODEL = "gpt-5.6-terra" 
 
-PROMPT_H1 = """
+# ATURAN SL/TP BERSAMA
+ATURAN_SL_TP = """
+ATURAN WAJIB SL/TP (SANGAT KETAT):
+1. DILARANG KERAS menaruh SL hanya berdasarkan swing low/high M1 yang terlalu mepet.
+2. Acuan SL WAJIB diambil dari struktur terdekat di M15 atau M5 (misal: area Order Block M15, FVG, atau swing terakhir).
+3. Jarak minimal SL dari Entry HARUS minimal 10 PIPS (0.0010 untuk GBPUSD/EURUSD, atau 1.0 untuk XAUUSD).
+4. Jika setup terlalu mepet dan tidak ada struktur aman dalam radius 10 pips, Status WAJIB diubah menjadi "WAIT".
+"""
+
+PROMPT_H1 = f"""
 Kamu adalah "Institutional Sniper AI".
 Tugasmu: Menganalisa GAMBAR CHART H1 dan menentukan status market (WAIT, PREPARE, ENTRY).
 ATURAN:
@@ -17,19 +26,21 @@ ATURAN:
 4. Cek Trend EMA 20 & 50.
 Jika H1 belum ada sweep atau harga di tengah, berikan status "WAIT".
 Jika H1 nemu setup (Sweep/POI), berikan status "PREPARE" atau "ENTRY".
-OUTPUT JSON: {"status": "WAIT|PREPARE|ENTRY", "context_reason": "...", "setup_type": "...", "bias": "BULLISH|BEARISH", "entry": float, "sl": float, "tp1": float, "tp2": float, "rr": float, "trigger": "..."}
+{ATURAN_SL_TP}
+OUTPUT JSON: {{"status": "WAIT|PREPARE|ENTRY", "context_reason": "...", "setup_type": "...", "bias": "BULLISH|BEARISH", "entry": float, "sl": float, "tp1": float, "tp2": float, "rr": float, "trigger": "..."}}
 """
 
-PROMPT_M15 = """
+PROMPT_M15 = f"""
 Kamu adalah "M15 Liquidity Hunter". H1 memberikan status WAIT.
 Tugasmu: Cari tahu apakah ada likuiditas yang BARU SAJA TERAMBIL (Sweep) di M15, atau apakah harga sedang mendekati POI (OB/FVG) di M15.
 JANGAN menunggu CHoCH di M15! Trigger entry akan dicari di M1.
 Jika Sweep terdeteksi atau harga menyentuh POI, berikan status "PREPARE".
 Jika tidak ada sweep/POI yang dekat, berikan status "WAIT".
-OUTPUT JSON: {"status": "WAIT|PREPARE", "context_reason": "Sebutkan likuiditas yang di-sweep beserta levelnya", "setup_type": "Liq Sweep", "bias": "BULLISH|BEARISH", "entry": 0, "sl": 0, "tp1": 0, "tp2": 0, "rr": 0, "trigger": "Turun ke M1"}
+{ATURAN_SL_TP}
+OUTPUT JSON: {{"status": "WAIT|PREPARE", "context_reason": "Sebutkan likuiditas yang di-sweep beserta levelnya", "setup_type": "Liq Sweep", "bias": "BULLISH|BEARISH", "entry": 0, "sl": 0, "tp1": 0, "tp2": 0, "rr": 0, "trigger": "Turun ke M1"}}
 """
 
-PROMPT_M5 = """
+PROMPT_M5 = f"""
 Kamu adalah "M5 Trigger". H1 sudah memberikan status PREPARE (ada setup di H1).
 Tugasmu: Analisa GAMBAR CHART M5.
 Cari konfirmasi entry:
@@ -39,10 +50,11 @@ Cari konfirmasi entry:
 
 Berikan Entry Sniper, SL di balik struktur M5 (dengan buffer aman), dan RR minimal 1:2.
 Jika belum ada konfirmasi M5, berikan status "WAIT".
-OUTPUT JSON: {"status": "WAIT|ENTRY", "context_reason": "...", "setup_type": "...", "bias": "BULLISH|BEARISH", "entry": float, "sl": float, "tp1": float, "tp2": float, "rr": float, "trigger": "..."}
+{ATURAN_SL_TP}
+OUTPUT JSON: {{"status": "WAIT|ENTRY", "context_reason": "...", "setup_type": "...", "bias": "BULLISH|BEARISH", "entry": float, "sl": float, "tp1": float, "tp2": float, "rr": float, "trigger": "..."}}
 """
 
-PROMPT_M1 = """
+PROMPT_M1 = f"""
 Kamu adalah "M1 Sniper Trigger". M15 sudah memberikan status PREPARE (ada Sweep/POI).
 Tugasmu: Analisa GAMBAR CHART M1 (hanya 30 candle terakhir, zoom in).
 KARENA KITA SUDAH DI AREA KUNCI, KONFIRMASI TIDAK HARUS SEMPURNA:
@@ -50,8 +62,10 @@ KARENA KITA SUDAH DI AREA KUNCI, KONFIRMASI TIDAK HARUS SEMPURNA:
 2. ATAU cari iFVG kecil.
 3. ATAU cari CHoCH kecil.
 JIKA SALAH SATU SAJA TERLIHAT, LANGSUNG BERIKAN STATUS "ENTRY".
-ATURAN SL/TP: JANGAN taruh SL terlalu mepet (minimal buffer 2.0-3.0 poin XAUUSD). TP harus menargetkan likuiditas M15.
-OUTPUT JSON: {"status": "WAIT|ENTRY", "context_reason": "...", "setup_type": "...", "bias": "BULLISH|BEARISH", "entry": float, "sl": float, "tp1": float, "tp2": float, "rr": float, "trigger": "..."}
+
+{ATURAN_SL_TP}
+INGAT: Tarik SL dari swing low/high di area Sweep M15, JANGAN dari ekor candle M1!
+OUTPUT JSON: {{"status": "WAIT|ENTRY", "context_reason": "...", "setup_type": "...", "bias": "BULLISH|BEARISH", "entry": float, "sl": float, "tp1": float, "tp2": float, "rr": float, "trigger": "..."}}
 """
 
 def _call_vision_api(prompt, image_path, text_data):
