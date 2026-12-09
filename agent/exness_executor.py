@@ -2,7 +2,7 @@ import os
 import time
 import uuid
 import json
-import httpx
+import requests
 from urllib.parse import urlparse
 from agent.signing import build_signed_headers
 
@@ -11,42 +11,40 @@ class ExnessNativeExecutor:
         self.api_key = os.environ["EXN_API_KEY"]
         self.account_id = str(os.environ["EXN_ACCOUNT_ID"]).strip().lstrip('#')
         
-        # Gateway host dari DNS Widget (contoh: https://ap-4decef67.exness.com)
         self.gateway_url = os.environ.get("EXN_BASE_URL", "https://ap-4decef67.exness.com").rstrip('/')
-        
-        self.client = httpx.Client(timeout=30.0, follow_redirects=False)
+        self.client = requests.Session()
         self.clock_offset_ms = 0
         self._trading_base_url = None
 
     def _sync_clock(self):
         try:
-            path = f"/v1/configuration/accounts/{self.account_id}/account"
+            path = f"/v1/accounts/{self.account_id}/balance"
             headers = build_signed_headers("GET", path, b"", "", self.clock_offset_ms)
-            resp = self.client.get(f"{self.gateway_url}{path}", headers=headers)
+            url = f"{self.gateway_url}{path}"
+            resp = self.client.get(url, headers=headers, timeout=30)
             
             date_header = resp.headers.get("Date")
             if date_header:
                 from email.utils import parsedate_to_datetime
                 server_time = parsedate_to_datetime(date_header).timestamp() * 1000
                 local_time = time.time() * 1000
-                self.clock_offset_ms = (server_time - local_time) - 50
-                print(f"[INFO] Clock offset disinkronkan: {self.clock_offset_ms:.0f} ms")
+                self.clock_offset_ms = int((server_time - local_time) - 50)
+                print(f"[INFO] Clock offset disinkronkan: {self.clock_offset_ms} ms")
         except Exception as e:
             print(f"[WARN] Gagal sinkronisasi waktu: {e}.")
 
     def _discover_access_point(self) -> str:
-        """Meminta Access Point menggunakan endpoint yang benar sesuai dokumentasi."""
-        # PERHATIKAN: Path menyertakan query string persis seperti yang akan dikirim
+        # Path discovery WAJIB menyertakan query string
         path_with_query = f"/v1/trading/access-point?account_id={self.account_id}"
         
-        # Sign path beserta query-nya (idempotency_key harus string kosong "")
+        # Signing harus menggunakan path lengkap dengan query
         headers = build_signed_headers("GET", path_with_query, b"", "", self.clock_offset_ms)
         url = f"{self.gateway_url}{path_with_query}"
         
         print(f"[DEBUG DISCOVERY] Signing Path: {path_with_query}")
         print(f"[DEBUG DISCOVERY] Requesting URL: {url}")
         
-        resp = self.client.get(url, headers=headers)
+        resp = self.client.get(url, headers=headers, timeout=30)
         print(f"[DEBUG DISCOVERY] Status: {resp.status_code}")
         print(f"[DEBUG DISCOVERY] Body: {resp.text[:300]}")
         
@@ -67,16 +65,14 @@ class ExnessNativeExecutor:
         if self.clock_offset_ms == 0:
             self._sync_clock()
 
-        # 1. Pastikan kita menggunakan Access Point, bukan Gateway
         if not self._trading_base_url:
             self._trading_base_url = self._discover_access_point()
 
         idem_key = str(uuid.uuid4())
         
-        # 2. Path untuk order (tanpa query string)
+        # Path untuk order (tanpa query string)
         path_for_signing = f"/v1/trading/accounts/{self.account_id}/orders"
         
-        # 3. Payload Body
         payload = {
             "instrument": symbol,
             "side": side.lower(),
@@ -87,18 +83,19 @@ class ExnessNativeExecutor:
         }
         body_bytes = json.dumps(payload, separators=(",", ":")).encode('utf-8')
         
-        # 4. Signing
+        # Signing dengan path yang persis
         headers = build_signed_headers("POST", path_for_signing, body_bytes, idem_key, self.clock_offset_ms)
         headers["Content-Type"] = "application/json"
         
-        # 5. Transmisi
+        # Bangun URL final menggunakan path yang sama
         url = f"{self._trading_base_url}{path_for_signing}"
         
         print(f"[DEBUG ORDER] Signed Path: {path_for_signing}")
         print(f"[DEBUG ORDER] Transmitted URL: {url}")
         print(f"[DEBUG ORDER] Payload: {body_bytes.decode('utf-8')}")
         
-        resp = self.client.post(url, headers=headers, content=body_bytes)
+        # Kirim request
+        resp = self.client.post(url, headers=headers, data=body_bytes, timeout=30)
         
         print(f"[DEBUG RESPONSE] Status: {resp.status_code}")
         print(f"[DEBUG RESPONSE] Body: {resp.text[:500]}")
