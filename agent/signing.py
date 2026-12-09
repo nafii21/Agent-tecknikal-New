@@ -15,17 +15,16 @@ def load_private_key() -> Ed25519PrivateKey:
     key_str = os.environ.get("EXN_PRIVATE_KEY_PEM", "").strip()
     
     if not key_str:
-        # Fallback jika lo jalanin di lokal pakai file .pem
         pem_path = os.environ.get("EXN_PRIVATE_KEY_PATH")
         if pem_path and os.path.exists(pem_path):
             with open(pem_path, "rb") as f:
                 return serialization.load_pem_private_key(f.read(), password=None)
         raise ValueError("EXN_PRIVATE_KEY_PEM kosong dan file .pem tidak ditemukan!")
 
-    # 1. Cek jika formatnya Hex 128 karakter (Format dari Exness PA)
+    # 1. Cek jika formatnya Hex 128 karakter
     if len(key_str) == 128 and all(c in '0123456789abcdefABCDEF' for c in key_str):
         raw_bytes = bytes.fromhex(key_str)
-        seed = raw_bytes[:32] # Ambil 32 byte pertama
+        seed = raw_bytes[:32]
         return Ed25519PrivateKey.from_private_bytes(seed)
 
     # 2. Cek jika formatnya PEM
@@ -36,13 +35,12 @@ def load_private_key() -> Ed25519PrivateKey:
         
     raise ValueError("Format Private Key tidak dikenali (Bukan Hex 128-char, bukan PEM).")
 
-def build_signed_headers(method: str, path: str, body: bytes = b"", idempotency_key: str = "") -> dict:
+# TAMBAHAN PARAMETER clock_offset_ms DI SINI
+def build_signed_headers(method: str, path: str, body: bytes = b"", idempotency_key: str = "", clock_offset_ms: int = 0) -> dict:
     api_key = os.environ["EXN_API_KEY"]
     
-    # --- TRIK ANTI CLOCK SKEW ---
-    # Kurangi waktu 2000ms (2 detik) buat jaga-jaga kalau jam GitHub lebih cepat dari Exness
-    clock_offset = int(os.environ.get("EXNESS_CLOCK_OFFSET_MS", "-2000"))
-    timestamp = int(time.time() * 1000) + clock_offset
+    # Gunakan clock_offset_ms yang dikirim dari exness_executor
+    timestamp = int(time.time() * 1000) + clock_offset_ms
 
     body_hash = _b64url_nopad(hashlib.sha256(body).digest())
 
