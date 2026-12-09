@@ -27,13 +27,19 @@ jobs:
       - name: Install Deps
         run: pip install -r bot-reqs.txt
 
-      # --- LANGKAH BARU: RESTORE PRIVATE KEY DARI BASE64 ---
+      # --- PERBAIKAN: PAKAI printf, BUKAN echo ---
       - name: Restore Private Key
         run: |
           mkdir -p secrets
-          echo "${{ secrets.EXNESS_API_SECRET }}" | base64 -d > secrets/private_key.pem
+          printf "%s" "${{ secrets.EXNESS_API_SECRET }}" | base64 -d > secrets/private_key.pem
           chmod 600 secrets/private_key.pem
-      # ------------------------------------------------------
+          
+      # --- DEBUGGING: LIHAT APAKAH FILE BERHASIL DIBUAT ---
+      - name: Cek Format Private Key
+        run: |
+          echo "=== ISI FILE (3 BARIS PERTAMA) ==="
+          head -n 3 secrets/private_key.pem
+          echo "==================================="
 
       - name: Run Agent
         env:
@@ -45,11 +51,11 @@ jobs:
           MIKA_MCP_URL: ${{ secrets.MIKA_MCP_URL }}
           MIKA_TOKEN: ${{ secrets.MIKA_TOKEN }}
 
-          # --- DISESUAIKAN (PAKAI PATH FILE, BUKAN TEKS LANGSUNG) ---
+          # --- DISESUAIKAN (PAKAI PATH FILE) ---
           EXN_API_KEY: ${{ secrets.EXNESS_API_KEY }}
-          EXN_PRIVATE_KEY_PATH: secrets/private_key.pem  # <-- UBAH KE PATH INI
+          EXN_PRIVATE_KEY_PATH: secrets/private_key.pem
           EXN_ACCOUNT_ID: ${{ secrets.EXNESS_ACCOUNT_ID }}
-          # ----------------------------------------------------------
+          # -------------------------------------
           
         run: |
           python handler.py --symbol "${{ github.event.inputs.symbol }}" --model "${{ github.event.inputs.model }}" --cmd "${{ github.event.inputs.cmd }}"
