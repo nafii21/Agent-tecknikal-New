@@ -1,4 +1,3 @@
-# agent/signing.py
 import base64
 import hashlib
 import json
@@ -10,12 +9,42 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 def _b64url_nopad(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
+def _perbaiki_format_pem(pem_string: str) -> bytes:
+    """Fungsi sakti untuk benerin format PEM yang rusak dari GitHub Secrets"""
+    if not pem_string:
+        return b""
+    
+    # 1. Hapus spasi di ujung, buang tanda kutip nyasar
+    s = pem_string.strip().strip('"').strip("'")
+    
+    # 2. Ubah teks literal '\n' menjadi enter beneran
+    if "\\n" in s:
+        s = s.replace("\\n", "\n")
+        
+    # 3. Pastikan pakai format Linux (LF) bukan Windows (CRLF)
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    
+    # 4. Kalau header/footer hilang, tambal otomatis
+    if "-----BEGIN PRIVATE KEY-----" not in s:
+        s = "-----BEGIN PRIVATE KEY-----\n" + s
+    if "-----END PRIVATE KEY-----" not in s:
+        s = s + "\n-----END PRIVATE KEY-----"
+        
+    # 5. Pastikan ada enter di akhir file
+    if not s.endswith("\n"):
+        s += "\n"
+        
+    return s.encode('utf-8')
+
 def load_private_key() -> Ed25519PrivateKey:
-    """Muat private key Ed25519 dari GitHub Secrets (Env Var) atau File .pem"""
     pem_string = os.environ.get("EXN_PRIVATE_KEY_PEM")
     if pem_string:
-        # Baca string PEM langsung dari environment variable
-        return serialization.load_pem_private_key(pem_string.encode(), password=None)
+        # Panggil fungsi perbaikan di sini
+        pem_bytes = _perbaiki_format_pem(pem_string)
+        try:
+            return serialization.load_pem_private_key(pem_bytes, password=None)
+        except Exception as e:
+            raise ValueError(f"Gagal membaca Private Key. Pastikan isinya benar. Error asli: {e}")
         
     pem_path = os.environ.get("EXN_PRIVATE_KEY_PATH")
     if pem_path:
