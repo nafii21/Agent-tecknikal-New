@@ -11,20 +11,18 @@ class ExnessNativeExecutor:
         self.api_key = os.environ["EXN_API_KEY"]
         self.account_id = str(os.environ["EXN_ACCOUNT_ID"]).strip().lstrip('#')
         
-        # Pastikan base URL bersih dari trailing slash
-        raw_base = os.environ.get("EXN_BASE_URL", "https://ap-4decef67.exness.com")
-        self.base_url = raw_base.rstrip('/')
+        # Gateway host dari DNS Widget (contoh: https://ap-4decef67.exness.com)
+        self.gateway_url = os.environ.get("EXN_BASE_URL", "https://ap-4decef67.exness.com").rstrip('/')
         
-        # follow_redirects=False agar kita tahu kalau server melakukan redirect
         self.client = httpx.Client(timeout=30.0, follow_redirects=False)
         self.clock_offset_ms = 0
+        self._trading_base_url = None
 
     def _sync_clock(self):
         try:
-            path = f"/v1/accounts/{self.account_id}/balance"
+            path = f"/v1/configuration/accounts/{self.account_id}/account"
             headers = build_signed_headers("GET", path, b"", "", self.clock_offset_ms)
-            url = f"{self.base_url}{path}"
-            resp = self.client.get(url, headers=headers)
+            resp = self.client.get(f"{self.gateway_url}{path}", headers=headers)
             
             date_header = resp.headers.get("Date")
             if date_header:
@@ -36,6 +34,32 @@ class ExnessNativeExecutor:
         except Exception as e:
             print(f"[WARN] Gagal sinkronisasi waktu: {e}.")
 
+    def _discover_access_point(self) -> str:
+        """Meminta Access Point menggunakan endpoint yang benar sesuai dokumentasi."""
+        # PERHATIKAN: Path menyertakan query string persis seperti yang akan dikirim
+        path_with_query = f"/v1/trading/access-point?account_id={self.account_id}"
+        
+        # Sign path beserta query-nya (idempotency_key harus string kosong "")
+        headers = build_signed_headers("GET", path_with_query, b"", "", self.clock_offset_ms)
+        url = f"{self.gateway_url}{path_with_query}"
+        
+        print(f"[DEBUG DISCOVERY] Signing Path: {path_with_query}")
+        print(f"[DEBUG DISCOVERY] Requesting URL: {url}")
+        
+        resp = self.client.get(url, headers=headers)
+        print(f"[DEBUG DISCOVERY] Status: {resp.status_code}")
+        print(f"[DEBUG DISCOVERY] Body: {resp.text[:300]}")
+        
+        if resp.status_code == 200:
+            data = resp.json()
+            access_point = data.get("access_point")
+            if access_point:
+                print(f"[INFO] Access Point ditemukan: {access_point}")
+                return access_point.rstrip('/')
+        
+        print("[WARN] Gagal mendapatkan Access Point. Fallback ke Gateway URL.")
+        return self.gateway_url
+
     def place_order(self, symbol: str, side: str, volume: float, sl: float, tp: float, order_type: str = "market") -> dict:
         if not symbol or side.upper() not in ("BUY", "SELL") or volume <= 0 or sl <= 0 or tp <= 0:
             return {"success": False, "error": "Parameter order tidak valid"}
@@ -43,16 +67,16 @@ class ExnessNativeExecutor:
         if self.clock_offset_ms == 0:
             self._sync_clock()
 
+        # 1. Pastikan kita menggunakan Access Point, bukan Gateway
+        if not self._trading_base_url:
+            self._trading_base_url = self._discover_access_point()
+
         idem_key = str(uuid.uuid4())
         
-        # 1. Bangun URL lengkap terlebih dahulu
-        url = f"{self.base_url}/v1/trading/accounts/{self.account_id}/orders"
+        # 2. Path untuk order (tanpa query string)
+        path_for_signing = f"/v1/trading/accounts/{self.account_id}/orders"
         
-        # 2. Ambil path persis dari URL yang akan dikirim
-        parsed_url = urlparse(url)
-        path_for_signing = parsed_url.path
-        
-        # 3. Siapkan Body
+        # 3. Payload Body
         payload = {
             "instrument": symbol,
             "side": side.lower(),
@@ -63,24 +87,21 @@ class ExnessNativeExecutor:
         }
         body_bytes = json.dumps(payload, separators=(",", ":")).encode('utf-8')
         
-        # 4. Tanda tangani path yang sudah diambil dari URL
+        # 4. Signing
         headers = build_signed_headers("POST", path_for_signing, body_bytes, idem_key, self.clock_offset_ms)
         headers["Content-Type"] = "application/json"
         
-        print(f"[DEBUG SIGNED PATH] {path_for_signing}")
-        print(f"[DEBUG TRANSMITTED URL] {url}")
-        print(f"[DEBUG PAYLOAD] {body_bytes.decode('utf-8')}")
+        # 5. Transmisi
+        url = f"{self._trading_base_url}{path_for_signing}"
         
-        # 5. Kirim request
+        print(f"[DEBUG ORDER] Signed Path: {path_for_signing}")
+        print(f"[DEBUG ORDER] Transmitted URL: {url}")
+        print(f"[DEBUG ORDER] Payload: {body_bytes.decode('utf-8')}")
+        
         resp = self.client.post(url, headers=headers, content=body_bytes)
         
         print(f"[DEBUG RESPONSE] Status: {resp.status_code}")
-        print(f"[DEBUG RESPONSE] Headers: {dict(resp.headers)}")
         print(f"[DEBUG RESPONSE] Body: {resp.text[:500]}")
-
-        # Jika ada redirect (3xx), berarti server mengarahkan kita ke host/path lain
-        if 300 <= resp.status_code < 400:
-            return {"success": False, "error": f"Redirect terdeteksi: {resp.status_code} ke {resp.headers.get('Location')}"}
 
         if resp.status_code not in (200, 201, 202):
             return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text[:500]}"}
@@ -88,7 +109,7 @@ class ExnessNativeExecutor:
         return {"success": True, "data": resp.json() if resp.text else {}}
 
 def place_market_order(*args, **kwargs):
-    # Logika pembungkus argumen tetap sama
+    # ... (logika pembungkus argumen tetap sama seperti sebelumnya)
     symbol = kwargs.get('symbol') or kwargs.get('pair') or kwargs.get('instrument') or (args[0] if len(args) > 0 else None)
     side = kwargs.get('side') or kwargs.get('direction') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
     volume = kwargs.get('volume') or kwargs.get('lot') or kwargs.get('lots')
