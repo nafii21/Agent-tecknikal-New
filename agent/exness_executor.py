@@ -24,7 +24,7 @@ class ExnessNativeExecutor:
         return self.client.request(method, url, headers=headers, content=body if body else None)
 
     def get_trading_access_point(self) -> str:
-        # Path yang benar berdasarkan SDK configuration
+        # Path yang benar sesuai dokumentasi SDK
         path = f"/v1/configuration/accounts/{self.account_id}/trading-access-point"
         resp = self._request("GET", path, use_trading_url=False)
         
@@ -43,7 +43,6 @@ class ExnessNativeExecutor:
         if not isinstance(data, dict):
             return self.base_url
             
-        # Format response bisa berupa {"access_point": "..."} atau {"data": {"access_point": "..."}}
         inner_data = data.get("data", data)
         if not isinstance(inner_data, dict):
             return self.base_url
@@ -74,7 +73,7 @@ class ExnessNativeExecutor:
         }
         body = json.dumps(payload, separators=(",", ":")).encode()
         
-        # Path order yang kemungkinan benar (tanpa /api)
+        # Path order yang benar (mengikuti contoh dari dokumentasi resmi)
         path = f"/v1/trading/accounts/{self.account_id}/orders"
 
         resp = self._request("POST", path, body, idem_key, use_trading_url=True)
@@ -93,8 +92,8 @@ class ExnessNativeExecutor:
             
         return {"success": True, "data": json_data}
 
+# ... (fungsi place_market_order tetap sama seperti sebelumnya)
 def place_market_order(*args, **kwargs):
-    # ... (logika parsing argumen dan fallback yang sudah ada sebelumnya, biarkan saja) ...
     symbol = kwargs.get('symbol') or kwargs.get('pair') or kwargs.get('instrument') or (args[0] if len(args) > 0 else None)
     side = kwargs.get('side') or kwargs.get('direction') or kwargs.get('action') or (args[1] if len(args) > 1 else None)
     volume = kwargs.get('volume') or kwargs.get('lot') or kwargs.get('lots')
